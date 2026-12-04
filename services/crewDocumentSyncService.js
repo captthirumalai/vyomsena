@@ -131,7 +131,8 @@ function compactQueue(queue) {
             ...existing.payload,
             ...item.payload.updates,
             isDirty: true,
-            lastEditedBy: item.payload.editedBy || existing.payload.lastEditedBy || null
+            lastEditedBy: item.payload.editedBy || existing.payload.lastEditedBy || null,
+            deleteStoragePaths: mergeStoragePathLists(existing.payload.deleteStoragePaths, item.payload.deleteStoragePaths)
           }
         };
         return;
@@ -149,7 +150,8 @@ function compactQueue(queue) {
               ...existing.payload.updates,
               ...item.payload.updates
             },
-            editedBy: item.payload.editedBy || existing.payload.editedBy || null
+            editedBy: item.payload.editedBy || existing.payload.editedBy || null,
+            deleteStoragePaths: mergeStoragePathLists(existing.payload.deleteStoragePaths, item.payload.deleteStoragePaths)
           }
         };
         return;
@@ -158,7 +160,20 @@ function compactQueue(queue) {
 
     if (item.type === 'DELETE_DOCUMENT') {
       if (existing?.type === 'CREATE_DOCUMENT') {
-        result[existingIndex] = null;
+        // The record never reached Firestore; keep only the file cleanup so the
+        // objects uploaded for the abandoned create do not leak in Storage.
+        result[existingIndex] = {
+          ...item,
+          payload: {
+            ...item.payload,
+            documentId: null,
+            storagePath: null,
+            storagePaths: null,
+            deleteStoragePaths: mergeStoragePathLists(existing.payload.deleteStoragePaths, collectStoragePaths(existing.payload))
+          },
+          retryCount: 0,
+          lastError: null
+        };
         latestIndexByDoc.delete(documentId);
         return;
       }
@@ -166,6 +181,10 @@ function compactQueue(queue) {
       if (existing?.type === 'UPDATE_DOCUMENT') {
         result[existingIndex] = {
           ...item,
+          payload: {
+            ...item.payload,
+            deleteStoragePaths: mergeStoragePathLists(existing.payload.deleteStoragePaths, item.payload.deleteStoragePaths)
+          },
           retryCount: 0,
           lastError: null
         };
@@ -209,9 +228,17 @@ function buildQueuedUpdateUpdates(item, remoteDoc) {
 
   const merged = mergeConflictingDocuments(proposed, baseRemote);
   const keys = Object.keys(item.payload.updates || {});
+  // File changes are authoritative: the queued client already uploaded (or removed)
+  // the objects, so the mirror fields must never be reverted by the merge above.
+  const attachmentsChanged = keys.includes('attachments');
+  const mirrorKeys = new Set(['attachments', 'documentUri', 'storagePath']);
   const updates = {};
 
   keys.forEach((key) => {
+    if (attachmentsChanged && mirrorKeys.has(key)) {
+      updates[key] = item.payload.updates[key];
+      return;
+    }
     if (key in merged) {
       updates[key] = merged[key];
     }
@@ -220,11 +247,29 @@ function buildQueuedUpdateUpdates(item, remoteDoc) {
   return updates;
 }
 
+async function deleteQueuedFiles(payload, includeDocumentFiles = false) {
+  // Files the client could not delete while offline are removed once the
+  // metadata write lands; a missing object is not worth failing the item for.
+  // Only an UPDATE carries `deleteStoragePaths`; a CREATE/UPDATE must never
+  // touch the objects its own `storagePath` field still points at.
+  const paths = Array.isArray(payload?.deleteStoragePaths) ? payload.deleteStoragePaths.filter(Boolean) : [];
+  if (includeDocumentFiles) paths.push(...collectStoragePaths(payload));
+
+  for (const storagePath of [...new Set(paths)]) {
+    try {
+      await deleteUserDocumentFile(storagePath);
+    } catch (error) {
+      console.warn('Queued storage delete failed:', error);
+    }
+  }
+}
+
 async function processCreate(item) {
   await createUserDocument({
     ...item.payload,
     isDirty: false
   });
+  await deleteQueuedFiles(item.payload);
 }
 
 async function processUpdate(item) {
@@ -237,6 +282,7 @@ async function processUpdate(item) {
   const patch = buildPatchAgainstRemote(remoteDoc, mergedUpdates);
 
   if (Object.keys(patch).length === 0 && remoteDoc.isDirty === false) {
+    await deleteQueuedFiles(item.payload);
     return;
   }
 
@@ -248,17 +294,28 @@ async function processUpdate(item) {
     },
     item.payload.editedBy || null
   );
+
+  await deleteQueuedFiles(item.payload);
 }
 
 async function processDelete(item) {
-  await deleteUserDocument(item.payload.documentId);
-  if (item.payload.storagePath) {
-    try {
-      await deleteUserDocumentFile(item.payload.storagePath);
-    } catch (error) {
-      console.warn('Queued storage delete failed:', error);
-    }
+  if (item.payload.documentId) {
+    await deleteUserDocument(item.payload.documentId);
   }
+  await deleteQueuedFiles(item.payload, true);
+}
+
+function mergeStoragePathLists(...lists) {
+  const merged = [...new Set(lists.filter(Array.isArray).flat().filter(Boolean))];
+  return merged.length ? merged : null;
+}
+
+function collectStoragePaths(payload) {
+  const paths = [];
+  if (Array.isArray(payload?.storagePaths)) paths.push(...payload.storagePaths.filter(Boolean));
+  if (Array.isArray(payload?.deleteStoragePaths)) paths.push(...payload.deleteStoragePaths.filter(Boolean));
+  if (payload?.storagePath) paths.push(payload.storagePath);
+  return [...new Set(paths)];
 }
 
 async function processQueueItem(item) {
@@ -301,7 +358,7 @@ export function enqueueCrewDocumentCreate(payload) {
   return operation;
 }
 
-export function enqueueCrewDocumentUpdate({ documentId, updates, editedBy }) {
+export function enqueueCrewDocumentUpdate({ documentId, updates, editedBy, deleteStoragePaths = null }) {
   const operation = {
     operationId: generateOperationId(),
     type: 'UPDATE_DOCUMENT',
@@ -315,7 +372,8 @@ export function enqueueCrewDocumentUpdate({ documentId, updates, editedBy }) {
         ...updates,
         isDirty: true
       },
-      editedBy: editedBy || null
+      editedBy: editedBy || null,
+      deleteStoragePaths: Array.isArray(deleteStoragePaths) ? deleteStoragePaths.filter(Boolean) : null
     }
   };
 
@@ -326,7 +384,7 @@ export function enqueueCrewDocumentUpdate({ documentId, updates, editedBy }) {
   return operation;
 }
 
-export function enqueueCrewDocumentDelete({ documentId, storagePath = null }) {
+export function enqueueCrewDocumentDelete({ documentId, storagePath = null, storagePaths = null }) {
   const operation = {
     operationId: generateOperationId(),
     type: 'DELETE_DOCUMENT',
@@ -335,7 +393,8 @@ export function enqueueCrewDocumentDelete({ documentId, storagePath = null }) {
     lastError: null,
     payload: {
       documentId,
-      storagePath
+      storagePath: storagePath || null,
+      storagePaths: Array.isArray(storagePaths) ? storagePaths.filter(Boolean) : null
     }
   };
 

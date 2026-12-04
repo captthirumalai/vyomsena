@@ -44,7 +44,7 @@ The three interaction levels are now strictly:
 ```
 Level 1 — Crew   : list, search, attention, add pilot
 Level 2 — Pilot  : drawer (identity, compliance reason, documents, actions)
-Level 3 — Document: detail modal (metadata, file, edit/replace/delete)
+Level 3 — Document: detail modal (metadata, all uploaded files, edit / add file / remove file / delete)
 ```
 
 ---
@@ -238,12 +238,22 @@ Expiry: 28 Aug 2026  (in 18 days)
 Issued by: DGCA
 Reminder: 30 days
 Notes: ...
-[View / Preview]   [Edit]   [Replace]   [Delete]
+Files (2 of 3)
+  licence_2026.pdf        Latest · uploaded 04 Dec 2026   [Preview] [Remove]
+  licence_2025.pdf        Previous · uploaded 11 Jan 2025 [Preview] [Remove]
+                                    [+ Add file]   [Edit]   [Delete]
 ```
-- `View / Preview` → `previewDocument` (documents.js:210).
-- `Edit` → inline swap to the existing edit form (reuse `editDocumentWithForm` logic, documents.js:398) with `updatePilotDocumentWithAudit` + offline queue fallback (unchanged).
-- `Replace` → file picker + upload via `uploadUserDocumentFile`, then `updatePilotDocumentWithAudit` with the new `documentUri`/`storagePath`; offline fallback: enqueue update (unchanged path, documents.js:439-495).
-- `Delete` → `deleteDocument` (documents.js:500) with the existing confirm + queue fallback.
+- **Files** section lists every uploaded file, newest first (max 3). The newest entry is
+  labelled *Latest*; `documentUri`/`storagePath` on the record mirror it.
+- `Preview` (per file) → `previewDocument(doc, entry)`.
+- `+ Add file` / `Edit` → the existing edit form (reuse `editDocumentWithForm` logic) with
+  an optional file picker; the upload is prepended to `attachments`, then
+  `updatePilotDocumentWithAudit`. Blocked when offline or when all 3 slots are used.
+- `Remove` (per file, requires delete permission) → `removeDocumentFile`: drops the entry,
+  re-points the mirror fields at the next newest file, deletes the Storage object; offline
+  fallback enqueues an update.
+- `Delete` → `deleteDocument` with the existing confirm + queue fallback; every Storage
+  file belonging to the record is removed, not just the first.
 
 ### 4.12 Add Pilot modal — `cm-modal`
 Opened from **`+ Add Pilot`** in the crew toolbar (or the empty-state button). Two-step:

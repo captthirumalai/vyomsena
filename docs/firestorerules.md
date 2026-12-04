@@ -70,6 +70,13 @@ service cloud.firestore {
         && request.auth.token.permissions.modules.get(module, {}).get(permission, false) == true;
     }
 
+    // user_documents keeps at most 3 uploaded files (attachments, newest first).
+    // Records written by clients that never send the field stay unaffected.
+    function hasValidAttachments(doc) {
+      return !('attachments' in doc)
+        || (doc.attachments is list && doc.attachments.size() <= 3);
+    }
+
     // ══════════════════════════════════════════════
     // USERS COLLECTION
     // ══════════════════════════════════════════════
@@ -206,11 +213,13 @@ service cloud.firestore {
         && (isOwner(resource.data) || isLinkedOperator(resource.data.userId) || canManageCrewProfileById(resource.data.userId));
 
       allow create: if request.auth != null
-        && (isOwner(request.resource.data) || isLinkedOperator(request.resource.data.userId) || canManageCrewProfileById(request.resource.data.userId));
+        && (isOwner(request.resource.data) || isLinkedOperator(request.resource.data.userId) || canManageCrewProfileById(request.resource.data.userId))
+        && hasValidAttachments(request.resource.data);
 
       allow update: if request.auth != null
         && (isOwner(resource.data) || isLinkedOperator(resource.data.userId) || canManageCrewProfileById(resource.data.userId))
-        && request.resource.data.userId == resource.data.userId;
+        && request.resource.data.userId == resource.data.userId
+        && hasValidAttachments(request.resource.data);
 
       // Subcollection for immutable edit logs
       match /edit_logs/{logId} {

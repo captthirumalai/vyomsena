@@ -16,6 +16,10 @@ Title: Crew Management
 - Bulk status update action for all visible crew after filters.
 - Connection request workflows (operator to pilot and pilot response).
 - Document upload, edit, delete with offline queue retry.
+- Document records hold up to **3 uploaded files**: the newest file is the latest and
+  stays visible alongside previous files in the document detail modal; the edit form
+  accepts a replacement upload without touching the older files (single-file docs
+  created before this behave as a 1-file record).
 - Compliance summary counters (valid, expiring, expired).
 - Action permissions moved to permission service.
 - Organization scoping moved to organization service.

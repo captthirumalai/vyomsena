@@ -74,6 +74,10 @@ Android must preserve these interoperability rules:
 - Keep `readers` and `operatorId` consistent so company viewers can access documents in web.
 - Preserve `storagePath` for shared documents uploaded through web.
 - Preserve `documentUri` for Android-local references when applicable.
+- Web may now store multiple files per record in the optional `attachments` array
+  (max 3, newest first). `documentUri`/`storagePath` always mirror `attachments[0]`,
+  so Android can keep reading those two fields unchanged. If Android writes the
+  record back, it should pass `attachments` through untouched rather than dropping it.
 
 ## Real-Time and Offline Requirements
 Android should continue to support:

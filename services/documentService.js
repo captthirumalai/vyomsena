@@ -23,9 +23,75 @@ const EDIT_LOG_FIELDS = [
   'issuingAuthorityOrBody',
   'reminderLeadTimeDays',
   'notesOrRemarks',
-  'notesOrDetails'
+  'notesOrDetails',
+  'attachments'
 ];
 const DENORMALIZED_AUDIT_LIMIT = 20;
+
+// A single user document keeps at most this many uploaded files. The newest entry
+// is always first; the legacy documentUri/storagePath fields mirror attachments[0].
+export const MAX_DOCUMENT_FILES = 3;
+
+function fileNameFromStoragePath(storagePath) {
+  const segments = `${storagePath || ''}`.split('/').filter(Boolean);
+  return segments.length ? segments[segments.length - 1] : '';
+}
+
+export function buildAttachmentEntry(uploadResult, fileId, uploadedBy = null) {
+  if (!uploadResult?.storagePath || !uploadResult?.documentUri) {
+    throw new Error('An uploaded file reference is required to build an attachment.');
+  }
+  return {
+    fileId: fileId || null,
+    fileName: uploadResult.fileName || fileNameFromStoragePath(uploadResult.storagePath),
+    storagePath: uploadResult.storagePath,
+    documentUri: uploadResult.documentUri,
+    uploadedAt: new Date().toISOString(),
+    uploadedBy: uploadedBy || null
+  };
+}
+
+export function normalizeDocumentAttachments(document) {
+  if (!document || typeof document !== 'object') return [];
+
+  if (Array.isArray(document.attachments) && document.attachments.length > 0) {
+    return document.attachments.filter((item) => item && (item.documentUri || item.storagePath));
+  }
+
+  if (document.documentUri || document.storagePath) {
+    return [
+      {
+        fileId: null,
+        fileName: fileNameFromStoragePath(document.storagePath),
+        storagePath: document.storagePath || null,
+        documentUri: document.documentUri || null,
+        uploadedAt: null,
+        uploadedBy: document.lastEditedBy || null
+      }
+    ];
+  }
+
+  return [];
+}
+
+export function withDocumentAttachments(document) {
+  if (!document || typeof document !== 'object') return document;
+  return { ...document, attachments: normalizeDocumentAttachments(document) };
+}
+
+export function getDocumentStoragePaths(document) {
+  const paths = normalizeDocumentAttachments(document)
+    .map((item) => item.storagePath)
+    .filter(Boolean);
+  if (document?.storagePath) paths.push(document.storagePath);
+  return [...new Set(paths)];
+}
+
+function assertAttachmentLimit(attachments, source) {
+  if (Array.isArray(attachments) && attachments.length > MAX_DOCUMENT_FILES) {
+    throw new Error(`${source}: a document can hold at most ${MAX_DOCUMENT_FILES} files.`);
+  }
+}
 
 function toDateValue(value) {
   const raw = value?.toDate ? value.toDate() : value;
@@ -104,6 +170,8 @@ export function mergeConflictingDocuments(localDoc, remoteDoc) {
     issuingAuthorityOrBody: preferLocalEditableValue(localDoc.issuingAuthorityOrBody, remoteDoc.issuingAuthorityOrBody),
     notesOrDetails: preferLocalEditableValue(localDoc.notesOrDetails, remoteDoc.notesOrDetails),
     documentUri: preferLocalEditableValue(localDoc.documentUri, remoteDoc.documentUri),
+    storagePath: preferLocalEditableValue(localDoc.storagePath, remoteDoc.storagePath),
+    attachments: localDoc.attachments ?? remoteDoc.attachments ?? null,
     lastEditedBy: localDoc.lastEditedBy || remoteDoc.lastEditedBy || null,
     isDirty: false
   };
@@ -136,7 +204,7 @@ export async function getUserDocumentById(documentId) {
   const snapshot = await getDoc(doc('user_documents', documentId));
   if (!snapshot.exists()) return null;
 
-  const data = { firestoreId: snapshot.id, ...snapshot.data() };
+  const data = withDocumentAttachments({ firestoreId: snapshot.id, ...snapshot.data() });
   validateContract('user_documents', data, 'getUserDocumentById', 'read');
   validateReadersField(data, 'getUserDocumentById', 'read');
   return data;
@@ -152,7 +220,7 @@ export async function listDocumentsByUserIds(userIds) {
   const snapshots = await Promise.all(chunks.map((group) => getDocs(query(docsRef, where('userId', 'in', group)))));
   return snapshots.flatMap((snapshot) =>
     snapshot.docs.map((item) => {
-      const data = { firestoreId: item.id, ...item.data() };
+      const data = withDocumentAttachments({ firestoreId: item.id, ...item.data() });
       validateContract('user_documents', data, 'listDocumentsByUserIds', 'read');
       validateReadersField(data, 'listDocumentsByUserIds', 'read');
       return data;
@@ -224,6 +292,8 @@ export function summarizeCompliance(documents, warningDays = 30) {
 export async function createUserDocument(payload) {
   const documentsRef = collection('user_documents');
   const explicitId = payload.firestoreId || payload.documentId || null;
+  const attachments = normalizeDocumentAttachments(payload);
+  assertAttachmentLimit(attachments, 'createUserDocument');
   const nextPayload = {
     userId: payload.userId,
     userName: payload.userName || '',
@@ -239,6 +309,7 @@ export async function createUserDocument(payload) {
     reminderLeadTimeDays: payload.reminderLeadTimeDays ?? 30,
     documentUri: payload.documentUri || null,
     storagePath: payload.storagePath || null,
+    attachments,
     isDirty: payload.isDirty ?? false,
     lastEditedBy: payload.lastEditedBy || null,
     lastModified: serverTimestamp()
@@ -276,8 +347,11 @@ export async function updateUserDocumentWithAudit(documentId, updates, editedBy 
     throw new Error(`Document ${documentId} not found.`);
   }
 
-  const before = { firestoreId: snapshot.id, ...snapshot.data() };
+  const before = withDocumentAttachments({ firestoreId: snapshot.id, ...snapshot.data() });
   const normalizedUpdates = { ...updates, isDirty: updates.isDirty ?? false };
+  if ('attachments' in normalizedUpdates) {
+    assertAttachmentLimit(normalizedUpdates.attachments, 'updateUserDocumentWithAudit');
+  }
 
   const changedFields = EDIT_LOG_FIELDS.filter((fieldName) => {
     if (!(fieldName in normalizedUpdates)) return false;
@@ -362,7 +436,7 @@ export function watchAccessibleDocuments(userUid, onNext, onError) {
   const unsubOwned = onSnapshot(
     query(docsRef, where('userId', '==', userUid)),
     (snapshot) => {
-      state.owned = snapshot.docs.map((item) => ({ firestoreId: item.id, ...item.data() }));
+      state.owned = snapshot.docs.map((item) => withDocumentAttachments({ firestoreId: item.id, ...item.data() }));
       emit();
     },
     onError
@@ -371,7 +445,7 @@ export function watchAccessibleDocuments(userUid, onNext, onError) {
   const unsubReadable = onSnapshot(
     query(docsRef, where('readers', 'array-contains', userUid)),
     (snapshot) => {
-      state.readable = snapshot.docs.map((item) => ({ firestoreId: item.id, ...item.data() }));
+      state.readable = snapshot.docs.map((item) => withDocumentAttachments({ firestoreId: item.id, ...item.data() }));
       emit();
     },
     onError
@@ -380,7 +454,7 @@ export function watchAccessibleDocuments(userUid, onNext, onError) {
   const unsubManaged = onSnapshot(
     query(docsRef, where('operatorId', '==', userUid)),
     (snapshot) => {
-      state.managed = snapshot.docs.map((item) => ({ firestoreId: item.id, ...item.data() }));
+      state.managed = snapshot.docs.map((item) => withDocumentAttachments({ firestoreId: item.id, ...item.data() }));
       emit();
     },
     onError

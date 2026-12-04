@@ -6,7 +6,7 @@ import {
   getCrewDocumentsByPilots,
   watchPilotDocumentsForProfile
 } from '../../services/crewService.js';
-import { watchDocumentsByUser } from '../../services/documentService.js';
+import { watchDocumentsByUser, withDocumentAttachments } from '../../services/documentService.js';
 import { startCrewDocumentSyncWorker, stopCrewDocumentSyncWorker } from '../../services/crewDocumentSyncService.js';
 import { getCrewPermissionsForUser } from '../../services/permissionService.js';
 import { getCurrentOrganizationContext } from '../../services/organizationService.js';
@@ -51,7 +51,7 @@ export async function selectPilot(pilotUid) {
   crewState.pilotDocUnsubscribe = watchPilotDocumentsForProfile(
     pilot,
     (snapshot) => {
-      const nextDocs = snapshot.docs.map((item) => ({ firestoreId: item.id, ...item.data() }));
+      const nextDocs = snapshot.docs.map((item) => withDocumentAttachments({ firestoreId: item.id, ...item.data() }));
       crewState.docsByPilotCache.set(pilotUid, nextDocs);
       renderCrewScreen();
       refreshOpenDrawer();
@@ -455,7 +455,7 @@ export async function init(view, context) {
     crewState.pilotDocUnsubscribe = watchDocumentsByUser(
       pilotUid,
       (snapshot) => {
-        const docs = snapshot.docs.map((item) => ({ firestoreId: item.id, ...item.data() }));
+        const docs = snapshot.docs.map((item) => withDocumentAttachments({ firestoreId: item.id, ...item.data() }));
         crewState.docsByPilotCache.set(pilotUid, docs);
         renderCrewScreen();
       },

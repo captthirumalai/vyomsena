@@ -12,11 +12,15 @@ function sanitizeFileName(fileName) {
   return `${fileName || 'document.bin'}`.replace(/[^a-zA-Z0-9._-]/g, '_');
 }
 
-export function buildUserDocumentStoragePath(userId, documentId, fileName) {
+// Legacy documents live at documents/{userId}/{documentId}/{fileName}. New uploads
+// prefix the file name with a per-file id so several files can coexist in one
+// folder without overwriting each other when the admin re-uploads the same name.
+export function buildUserDocumentStoragePath(userId, documentId, fileName, fileId = null) {
   const safeUserId = `${userId || ''}`.trim();
   const safeDocumentId = `${documentId || ''}`.trim();
   const safeFileName = sanitizeFileName(fileName);
-  return `documents/${safeUserId}/${safeDocumentId}/${safeFileName}`;
+  const safeFileId = fileId ? sanitizeFileName(fileId) : '';
+  return `documents/${safeUserId}/${safeDocumentId}/${safeFileId ? `${safeFileId}_${safeFileName}` : safeFileName}`;
 }
 
 export function buildCrewPhotoStoragePath(pilotUid, fileName) {
@@ -32,14 +36,14 @@ function buildTokenDownloadUrl(storagePath, token) {
   return `https://firebasestorage.googleapis.com/v0/b/${bucket}/o/${encodeURIComponent(storagePath)}?alt=media&token=${token}`;
 }
 
-export async function uploadUserDocumentFile({ userId, documentId, file }) {
+export async function uploadUserDocumentFile({ userId, documentId, file, fileId = null }) {
   if (!file) {
     throw new Error('No file selected for upload.');
   }
 
   const preparedFile = await prepareDocumentFile(file);
 
-  const path = buildUserDocumentStoragePath(userId, documentId, preparedFile.name);
+  const path = buildUserDocumentStoragePath(userId, documentId, preparedFile.name, fileId);
   const targetRef = storageRef(getStorageInstance(), path);
   const snapshot = await uploadBytes(targetRef, preparedFile);
 
@@ -48,7 +52,10 @@ export async function uploadUserDocumentFile({ userId, documentId, file }) {
 
   return {
     storagePath: path,
-    documentUri: downloadUrl
+    documentUri: downloadUrl,
+    fileName: preparedFile.name,
+    size: preparedFile.size,
+    contentType: preparedFile.type || null
   };
 }
 

@@ -19,6 +19,7 @@ import {
   listDocumentsByUserIds,
   groupDocumentsByUser,
   summarizeCompliance,
+  getDocumentStoragePaths,
   watchDocumentsByUserIds
 } from './documentService.js';
 import {
@@ -319,9 +320,9 @@ export async function deletePilot(pilotUid) {
   const documents = await listDocumentsByUser(pilotUid);
   await Promise.all(
     documents.map(async (item) => {
-      if (item?.storagePath) {
+      for (const storagePath of getDocumentStoragePaths(item)) {
         try {
-          await deleteUserDocumentFile(item.storagePath);
+          await deleteUserDocumentFile(storagePath);
         } catch (error) {
           console.warn('Document file delete skipped:', error);
         }

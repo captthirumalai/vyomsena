@@ -83,14 +83,30 @@ Optional audit-read fields (web timeline support under current rules):
 - `recentAudit` (array of latest field-change entries)
 - `lastEditLog` (latest field-change entry)
 
+`attachments` participates in this audit trail, so file additions and removals show
+up in the same timeline as metadata edits.
+
 Cross-platform file reference fields:
 
 - `documentUri` for Android-local references (for example: `content://...`)
 - `storagePath` for shared file access (for example: `documents/pilot123/license.pdf`)
+- Both mirror `attachments[0]` (the latest file) when `attachments` is present, so
+  legacy Android readers keep working unchanged.
+
+Uploaded files (web, up to 3 per document record):
+
+- `attachments` — array, newest first, maximum 3 entries. Each entry:
+  `fileId`, `fileName`, `storagePath`, `documentUri`, `uploadedAt` (ISO string), `uploadedBy`
+- Enforced client-side in `services/documentService.js` (`MAX_DOCUMENT_FILES`) and
+  backstopped by the `hasValidAttachments()` rule on `user_documents`.
+- Documents written before this field existed read back as a single-entry array
+  derived from `documentUri`/`storagePath`
+  (`normalizeDocumentAttachments`).
 
 Web upload path convention (parity-safe):
 
-- `documents/{userId}/{documentId}/{fileName}`
+- `documents/{userId}/{documentId}/{fileId}_{fileName}` for new uploads
+- `documents/{userId}/{documentId}/{fileName}` for legacy files
 - `documentId` matches `user_documents.firestoreId` when web uploads a new file.
 
 Subcollection:

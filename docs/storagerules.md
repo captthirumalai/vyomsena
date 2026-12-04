@@ -24,6 +24,10 @@ service firebase.storage {
 
     // Shared Android + Web document path
     // documents/{userId}/{documentId}/{fileName}
+    // A web document record may hold up to 3 files; new uploads are stored as
+    // documents/{userId}/{documentId}/{fileId}_{fileName} so re-uploading the same
+    // name never overwrites an earlier file. The path stays one segment deep, so
+    // the single-segment {fileName} rule below covers both shapes.
     // Client compresses images before upload; rules enforce format + size as a backstop.
     match /documents/{userId}/{documentId}/{fileName} {
       function isAllowedDocumentUpload() {

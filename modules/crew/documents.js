@@ -18,7 +18,13 @@ import {
   setFormField,
   isPilotRole
 } from './utils.js';
-import { getDocumentComplianceState } from '../../services/documentService.js';
+import {
+  getDocumentComplianceState,
+  buildAttachmentEntry,
+  normalizeDocumentAttachments,
+  getDocumentStoragePaths,
+  MAX_DOCUMENT_FILES
+} from '../../services/documentService.js';
 import { getReminderLogsForPilot } from '../../services/reminderSettingsService.js';
 import { createPilotDocument, updatePilotDocumentWithAudit, removePilotDocument } from '../../services/crewService.js';
 import { uploadUserDocumentFile, deleteUserDocumentFile } from '../../services/storageService.js';
@@ -105,6 +111,10 @@ export function openDocumentForm(pilot, existingDoc = null) {
   const editing = Boolean(existingDoc);
   const categoryKey = `${existingDoc?.documentCategory || 'LICENCE'}`.toUpperCase();
   const docName = existingDoc?.documentName || '';
+  const attachments = normalizeDocumentAttachments(existingDoc);
+  const fileCount = attachments.length;
+  const atFileLimit = fileCount >= MAX_DOCUMENT_FILES;
+  const acceptTypes = 'application/pdf,image/jpeg,image/png,image/webp,.pdf';
 
   openModal(
     `
@@ -128,8 +138,10 @@ export function openDocumentForm(pilot, existingDoc = null) {
         <label class="cm-field"><span>Reminder lead (days)</span><input type="number" name="reminderDays" id="cm-doc-reminder" value="${escapeHtml(existingDoc?.reminderLeadTimeDays ?? 30)}" min="0" /></label>
         <label class="cm-field"><span>Notes / Remarks</span><textarea name="notesOrRemarks" rows="2" placeholder="Optional">${escapeHtml(existingDoc?.notesOrRemarks || '')}</textarea></label>
         ${editing
-          ? `<p class="cm-field-note">${escapeHtml(docName ? 'The uploaded file stays unchanged.' : '')}</p>`
-          : `<label class="cm-field cm-field-full"><span>File (PDF or image)</span><input type="file" name="documentFile" id="cm-doc-file" accept="application/pdf,image/jpeg,image/png,image/webp,.pdf" required /><small class="cm-field-hint">PDF, JPG, PNG or WebP · max 10 MB (images are auto-compressed)</small></label>`}
+          ? atFileLimit
+            ? `<p class="cm-field cm-field-full cm-field-note">All ${MAX_DOCUMENT_FILES} file slots are used. Remove a file from the document's detail view before adding a new one.</p>`
+            : `<label class="cm-field cm-field-full"><span>New file (optional)</span><input type="file" name="documentFile" id="cm-doc-file" accept="${acceptTypes}" /><small class="cm-field-hint">Saved as the latest file (${fileCount} of ${MAX_DOCUMENT_FILES} used) · older files stay available</small></label>`
+          : `<label class="cm-field cm-field-full"><span>File (PDF or image)</span><input type="file" name="documentFile" id="cm-doc-file" accept="${acceptTypes}" required /><small class="cm-field-hint">PDF, JPG, PNG or WebP · max 10 MB (images are auto-compressed)</small></label>`}
       </div>
       <p class="cm-form-status" id="cm-doc-upload-status"></p>
       <div class="cm-modal-actions">
@@ -151,28 +163,26 @@ export function openDocumentForm(pilot, existingDoc = null) {
   query('#cm-doc-category-input')?.addEventListener('change', (event) => onDocumentCategoryChange(event.target?.value || 'LICENCE'));
   query('#cm-doc-name')?.addEventListener('change', (event) => onDocumentNameChange(event.target?.value || ''));
 
-  if (!editing) {
-    query('#cm-doc-file')?.addEventListener('change', (event) => {
-      const file = event.target?.files?.[0];
-      const status = query('#cm-doc-upload-status');
-      if (!status) return;
-      status.classList.remove('is-success');
-      if (!file) {
-        status.textContent = '';
-        return;
-      }
-      const check = validateDocumentFile(file);
-      if (!check.ok) {
-        status.textContent = check.error;
-        status.classList.add('is-error');
-        event.target.value = '';
-      } else {
-        const mb = (file.size / (1024 * 1024)).toFixed(1);
-        status.textContent = `${file.name} · ${mb} MB (max ${DOCUMENT_MAX_SIZE_BYTES / (1024 * 1024)} MB)`;
-        status.classList.remove('is-error');
-      }
-    });
-  }
+  query('#cm-doc-file')?.addEventListener('change', (event) => {
+    const file = event.target?.files?.[0];
+    const status = query('#cm-doc-upload-status');
+    if (!status) return;
+    status.classList.remove('is-success');
+    if (!file) {
+      status.textContent = '';
+      return;
+    }
+    const check = validateDocumentFile(file);
+    if (!check.ok) {
+      status.textContent = check.error;
+      status.classList.add('is-error');
+      event.target.value = '';
+    } else {
+      const mb = (file.size / (1024 * 1024)).toFixed(1);
+      status.textContent = `${file.name} · ${mb} MB (max ${DOCUMENT_MAX_SIZE_BYTES / (1024 * 1024)} MB)`;
+      status.classList.remove('is-error');
+    }
+  });
 
   query('#cm-doc-upload-cancel')?.addEventListener('click', closeModal);
   query('#cm-doc-upload-form')?.addEventListener('submit', (event) => {
@@ -203,6 +213,27 @@ export async function openDocumentDetail(documentId) {
     console.warn('Reminder log load failed:', error);
   }
 
+  const attachments = normalizeDocumentAttachments(doc);
+  const atFileLimit = attachments.length >= MAX_DOCUMENT_FILES;
+  const fileRows = attachments
+    .map((entry, index) => {
+      const uploaded = formatShortDate(entry.uploadedAt);
+      const label = index === 0 ? 'Latest' : 'Previous';
+      const meta = [label, uploaded !== 'N/A' ? `uploaded ${uploaded}` : 'date unknown'].join(' · ');
+      return `
+      <div class="cm-doc-file-row" data-file-index="${index}">
+        <span class="cm-doc-file-main">
+          <strong>${escapeHtml(entry.fileName || 'File')}</strong>
+          <span class="cm-doc-file-meta">${escapeHtml(meta)}</span>
+        </span>
+        <span class="cm-doc-file-actions">
+          <button type="button" class="cm-btn cm-btn-ghost cm-btn-sm" data-file-preview="${index}">Preview</button>
+          ${canDelete ? `<button type="button" class="cm-btn cm-btn-danger cm-btn-sm" data-file-remove="${index}">Remove</button>` : ''}
+        </span>
+      </div>`;
+    })
+    .join('');
+
   openModal(
     `
     <dl class="cm-drawer-kv">
@@ -216,8 +247,15 @@ export async function openDocumentDetail(documentId) {
       <div class="kv-row"><dt>Last reminded</dt><dd>${escapeHtml(lastReminded)}</dd></div>
       ${doc.notesOrRemarks ? `<div class="kv-row"><dt>Notes</dt><dd>${escapeHtml(doc.notesOrRemarks)}</dd></div>` : ''}
     </dl>
+    <div class="cm-doc-files">
+      <div class="cm-doc-files-head">
+        <h5>Files (${attachments.length} of ${MAX_DOCUMENT_FILES})</h5>
+        ${canEdit && !atFileLimit ? '<button type="button" class="cm-btn cm-btn-ghost cm-btn-sm" id="cm-doc-detail-addfile">+ Add file</button>' : ''}
+      </div>
+      ${attachments.length ? `<div class="cm-doc-file-list">${fileRows}</div>` : '<p class="cm-field-note">No file uploaded for this document yet.</p>'}
+      ${atFileLimit ? `<p class="cm-field-note">All ${MAX_DOCUMENT_FILES} slots are used. Remove a file to upload a new one.</p>` : ''}
+    </div>
     <div class="cm-modal-actions">
-      ${doc.documentUri ? `<button type="button" class="cm-btn cm-btn-ghost cm-btn-md" id="cm-doc-detail-preview">Preview / Open</button>` : ''}
       ${canEdit ? `<button type="button" class="cm-btn cm-btn-ghost cm-btn-md" id="cm-doc-detail-edit">Edit</button>` : ''}
       ${canDelete ? `<button type="button" class="cm-btn cm-btn-danger cm-btn-md" id="cm-doc-detail-delete">Delete</button>` : ''}
     </div>
@@ -225,9 +263,13 @@ export async function openDocumentDetail(documentId) {
     { title: doc.documentName || 'Document' }
   );
 
-  query('#cm-doc-detail-preview')?.addEventListener('click', () => previewDocument(doc));
+  query('#cm-doc-detail-addfile')?.addEventListener('click', () => editDocumentWithForm(documentId));
   query('#cm-doc-detail-edit')?.addEventListener('click', () => editDocumentWithForm(documentId));
-  query('#cm-doc-detail-delete')?.addEventListener('click', () => deleteDocument(documentId, doc.storagePath || ''));
+  query('#cm-doc-detail-delete')?.addEventListener('click', () => deleteDocument(documentId, doc));
+  attachments.forEach((entry, index) => {
+    query(`[data-file-preview="${index}"]`)?.addEventListener('click', () => previewDocument(doc, entry));
+    query(`[data-file-remove="${index}"]`)?.addEventListener('click', () => removeDocumentFile(documentId, index));
+  });
 }
 
 /* ================= DOCUMENT CATEGORY / NAME HELPERS ================= */
@@ -304,22 +346,28 @@ export function onDocumentNameChange(name) {
 
 /* ================= PREVIEW / DOWNLOAD ================= */
 
-export function previewDocument(doc) {
-  if (!doc?.documentUri) return;
+export function previewDocument(doc, entry = null) {
+  const target = entry || normalizeDocumentAttachments(doc)[0] || null;
+  const uri = target?.documentUri || doc?.documentUri || null;
+  if (!uri) return;
+  const fileName = target?.fileName || doc?.documentName || 'Document';
   openModal(
     `
     <p>${escapeHtml(doc.documentName || 'Document')} — ${escapeHtml(doc.documentCategory || 'GENERAL')}</p>
-    ${/\.pdf($|\?)/i.test(doc.documentUri)
-      ? `<iframe class="cm-pdf-viewer" src="${escapeHtml(doc.documentUri)}" title="Document preview"></iframe>`
-      : `<p>This file type can't be previewed inline. <a href="${escapeHtml(doc.documentUri)}" target="_blank" rel="noopener noreferrer">Open in a new tab</a>.</p>`}
+    <p class="cm-doc-file-meta">${escapeHtml(fileName)}</p>
+    ${/\.pdf($|\?)/i.test(uri)
+      ? `<iframe class="cm-pdf-viewer" src="${escapeHtml(uri)}" title="Document preview"></iframe>`
+      : `<p>This file type can't be previewed inline. <a href="${escapeHtml(uri)}" target="_blank" rel="noopener noreferrer">Open in a new tab</a>.</p>`}
   `,
     { title: doc.documentName || 'Document' }
   );
 }
 
-export async function downloadDocument(doc) {
-  if (!doc?.documentUri) return;
-  window.open(doc.documentUri, '_blank', 'noopener,noreferrer');
+export async function downloadDocument(doc, entry = null) {
+  const target = entry || normalizeDocumentAttachments(doc)[0] || null;
+  const uri = target?.documentUri || doc?.documentUri || null;
+  if (!uri) return;
+  window.open(uri, '_blank', 'noopener,noreferrer');
 }
 
 export function upsertDocInCache(pilotUid, document) {
@@ -377,6 +425,9 @@ export async function submitDocumentUpload(form) {
   const operatorId = isPilotRole() ? crewState.activeCurrentUser?.linkedOperator || null : crewState.activeOperatorUid;
   const readers = [targetPilotUid, operatorId].filter(Boolean);
   const firestoreId = generateId();
+  const fileId = generateId();
+  const editorUid = crewState.activeCurrentUser?.uid || null;
+  let uploadResult = null;
 
   try {
     if (submit) {
@@ -389,11 +440,13 @@ export async function submitDocumentUpload(form) {
       status.classList.remove('is-success', 'is-error');
     }
 
-    const uploadResult = await uploadUserDocumentFile({
+    uploadResult = await uploadUserDocumentFile({
       userId: targetPilotUid,
       documentId: firestoreId,
-      file
+      file,
+      fileId
     });
+    const attachments = [buildAttachmentEntry(uploadResult, fileId, editorUid)];
 
     if (status) status.textContent = 'Saving metadata to Firestore...';
 
@@ -413,7 +466,8 @@ export async function submitDocumentUpload(form) {
       reminderLeadTimeDays: Number.isNaN(reminderLeadTimeDays) ? 30 : reminderLeadTimeDays,
       documentUri: uploadResult.documentUri,
       storagePath: uploadResult.storagePath,
-      lastEditedBy: crewState.activeCurrentUser?.uid || null
+      attachments,
+      lastEditedBy: editorUid
     });
 
     form.reset();
@@ -430,7 +484,10 @@ export async function submitDocumentUpload(form) {
     console.error('Document upload failed:', error);
 
     if (shouldQueueError(error)) {
-      enqueueCrewDocumentCreate({
+      const queuedAttachments = uploadResult ? [buildAttachmentEntry(uploadResult, fileId, editorUid)] : [];
+      const queuedDocumentUri = uploadResult?.documentUri || null;
+      const queuedStoragePath = uploadResult?.storagePath || null;
+      const queuedPayload = {
         firestoreId,
         userId: targetPilotUid,
         userName: toProfileName(targetPilot),
@@ -444,29 +501,19 @@ export async function submitDocumentUpload(form) {
         operatorId,
         readers,
         reminderLeadTimeDays: Number.isNaN(reminderLeadTimeDays) ? 30 : reminderLeadTimeDays,
-        documentUri: null,
-        storagePath: null,
-        lastEditedBy: crewState.activeCurrentUser?.uid || null,
+        documentUri: queuedDocumentUri,
+        storagePath: queuedStoragePath,
+        attachments: queuedAttachments,
+        lastEditedBy: editorUid
+      };
+
+      enqueueCrewDocumentCreate({
+        ...queuedPayload,
         isDirty: true
       });
 
       upsertDocInCache(targetPilotUid, {
-        firestoreId,
-        userId: targetPilotUid,
-        userName: toProfileName(targetPilot),
-        documentName,
-        documentCategory,
-        issueDate,
-        expiryDate,
-        issuingAuthorityOrBody,
-        licenseOrCertificateNumber,
-        notesOrRemarks,
-        operatorId,
-        readers,
-        reminderLeadTimeDays: Number.isNaN(reminderLeadTimeDays) ? 30 : reminderLeadTimeDays,
-        documentUri: null,
-        storagePath: null,
-        lastEditedBy: crewState.activeCurrentUser?.uid || null,
+        ...queuedPayload,
         lastModified: new Date(),
         isDirty: true
       });
@@ -475,7 +522,9 @@ export async function submitDocumentUpload(form) {
       renderDrawerView();
       renderQueueSyncState();
       if (status) {
-        status.textContent = 'Network unavailable. Document upload queued and marked dirty.';
+        status.textContent = uploadResult
+          ? 'Network unavailable. Metadata queued — the uploaded file is attached to the queued record.'
+          : 'Network unavailable. Document upload queued and marked dirty.';
         status.classList.add('is-warning');
       }
       showToast('Network unavailable. Upload queued.', 'warning');
@@ -548,24 +597,82 @@ export async function submitDocumentUpdate(form) {
     isDirty: false
   };
 
+  const file = form.documentFile?.files?.[0] || null;
+  const currentDoc = (crewState.docsByPilotCache.get(targetPilotUid) || []).find(
+    (item) => item.firestoreId === documentId
+  );
+  const currentAttachments = normalizeDocumentAttachments(currentDoc);
+  const editorUid = crewState.activeCurrentUser?.uid || null;
+  const fileId = file ? generateId() : null;
+  let uploadedFile = null;
+
+  if (file) {
+    const fileField = form.documentFile;
+    const check = validateDocumentFile(file);
+    if (!check.ok) {
+      fileField?.closest('.cm-field')?.classList.add('is-invalid');
+      if (status) {
+        status.textContent = check.error;
+        status.classList.add('is-error');
+      }
+      return;
+    }
+    if (currentAttachments.length >= MAX_DOCUMENT_FILES) {
+      if (status) {
+        status.textContent = `A document can hold at most ${MAX_DOCUMENT_FILES} files. Remove one first.`;
+        status.classList.add('is-error');
+      }
+      return;
+    }
+    if (typeof navigator !== 'undefined' && navigator.onLine === false) {
+      if (status) {
+        status.textContent = 'You are offline. A new file can only be uploaded with a connection — other changes will be queued.';
+        status.classList.add('is-error');
+      }
+      return;
+    }
+    fileField?.closest('.cm-field')?.classList.remove('is-invalid');
+  }
+
   try {
     if (submit) {
       submit.disabled = true;
       const spinner = submit.querySelector('.cm-btn-spinner');
       if (spinner) spinner.classList.remove('hidden');
     }
+
+    if (file) {
+      if (status) {
+        status.textContent = 'Uploading file to Firebase Storage...';
+        status.classList.remove('is-success', 'is-error', 'is-warning');
+      }
+      uploadedFile = await uploadUserDocumentFile({
+        userId: targetPilotUid,
+        documentId,
+        file,
+        fileId
+      });
+      const nextAttachments = [
+        buildAttachmentEntry(uploadedFile, fileId, editorUid),
+        ...currentAttachments
+      ].slice(0, MAX_DOCUMENT_FILES);
+      updates.attachments = nextAttachments;
+      updates.documentUri = nextAttachments[0]?.documentUri || null;
+      updates.storagePath = nextAttachments[0]?.storagePath || null;
+    }
+
     if (status) {
       status.textContent = 'Saving document updates...';
       status.classList.remove('is-success', 'is-error', 'is-warning');
     }
 
-    await updatePilotDocumentWithAudit(documentId, updates, crewState.activeCurrentUser?.uid || null);
+    await updatePilotDocumentWithAudit(documentId, updates, editorUid);
 
     if (status) {
-      status.textContent = 'Document updated with audit log.';
+      status.textContent = file ? 'File uploaded and document updated with audit log.' : 'Document updated with audit log.';
       status.classList.add('is-success');
     }
-    showToast('Document updated.', 'success');
+    showToast(file ? 'New file saved as the latest version.' : 'Document updated.', 'success');
 
     if (targetPilotUid) await selectPilot(targetPilotUid);
     else await refreshCrew();
@@ -576,12 +683,12 @@ export async function submitDocumentUpdate(form) {
       enqueueCrewDocumentUpdate({
         documentId,
         updates,
-        editedBy: crewState.activeCurrentUser?.uid || null
+        editedBy: editorUid
       });
       if (targetPilotUid) {
         const nextDocs = (crewState.docsByPilotCache.get(targetPilotUid) || []).map((item) =>
           item.firestoreId === documentId
-            ? { ...item, ...updates, isDirty: true, lastEditedBy: crewState.activeCurrentUser?.uid || null, lastModified: new Date() }
+            ? { ...item, ...updates, isDirty: true, lastEditedBy: editorUid, lastModified: new Date() }
             : item
         );
         crewState.docsByPilotCache.set(targetPilotUid, nextDocs);
@@ -590,11 +697,22 @@ export async function submitDocumentUpdate(form) {
       }
       renderQueueSyncState();
       if (status) {
-        status.textContent = 'Network unavailable. Update queued for sync.';
+        status.textContent = uploadedFile
+          ? 'Network unavailable. The new file was uploaded and the update is queued for sync.'
+          : file
+            ? 'Network unavailable. The file could not be uploaded — metadata changes were queued. Re-open the document and add the file again.'
+            : 'Network unavailable. Update queued for sync.';
         status.classList.add('is-warning');
       }
       showToast('Network unavailable. Update queued.', 'warning');
     } else {
+      if (uploadedFile?.storagePath) {
+        try {
+          await deleteUserDocumentFile(uploadedFile.storagePath);
+        } catch (cleanupError) {
+          console.warn('Rolled back file cleanup failed:', cleanupError);
+        }
+      }
       if (status) {
         status.textContent = error.message || 'Unable to update document.';
         status.classList.add('is-error');
@@ -610,13 +728,17 @@ export async function submitDocumentUpdate(form) {
   }
 }
 
-export async function deleteDocument(documentId, storagePath) {
+export async function deleteDocument(documentId, documentRecord = null) {
   if (!canPerformCrewAction(crewState.activeCurrentUser, 'delete')) return;
   const status = query('#cm-doc-upload-status');
+  const storagePaths = getDocumentStoragePaths(
+    documentRecord || (crewState.docsByPilotCache.get(crewState.selectedPilotUid) || []).find((item) => item.firestoreId === documentId)
+  );
+  const fileCount = storagePaths.length;
 
   confirmModal({
     title: 'Delete document',
-    message: 'Delete this document and its storage file? This cannot be undone.',
+    message: `Delete this document${fileCount ? ` and its ${fileCount} storage file${fileCount > 1 ? 's' : ''}` : ''}? This cannot be undone.`,
     confirmLabel: 'Delete',
     danger: true,
     onConfirm: async () => {
@@ -626,7 +748,7 @@ export async function deleteDocument(documentId, storagePath) {
           status.classList.remove('is-success', 'is-error');
         }
         await removePilotDocument(documentId);
-        if (storagePath) {
+        for (const storagePath of storagePaths) {
           try {
             await deleteUserDocumentFile(storagePath);
           } catch (storageError) {
@@ -645,7 +767,8 @@ export async function deleteDocument(documentId, storagePath) {
         if (shouldQueueError(error)) {
           enqueueCrewDocumentDelete({
             documentId,
-            storagePath: storagePath || null
+            storagePath: storagePaths[0] || null,
+            storagePaths
           });
           const targetPilotUid = crewState.selectedPilotUid || crewState.activeCurrentUser?.uid;
           if (targetPilotUid) {
@@ -666,6 +789,74 @@ export async function deleteDocument(documentId, storagePath) {
             status.classList.add('is-error');
           }
           showToast(error.message || 'Unable to delete document.', 'error');
+        }
+      }
+    }
+  });
+}
+
+export async function removeDocumentFile(documentId, fileIndex) {
+  if (!canPerformCrewAction(crewState.activeCurrentUser, 'delete')) return;
+  const pilotUid = crewState.selectedPilotUid || crewState.activeCurrentUser?.uid;
+  const doc = (crewState.docsByPilotCache.get(pilotUid) || []).find((item) => item.firestoreId === documentId);
+  if (!doc) return;
+
+  const attachments = normalizeDocumentAttachments(doc);
+  const target = attachments[fileIndex];
+  if (!target) return;
+
+  confirmModal({
+    title: 'Remove file',
+    message: `Remove "${target.fileName || 'this file'}" from this document? The other files stay available.`,
+    confirmLabel: 'Remove',
+    danger: true,
+    onConfirm: async () => {
+      const remaining = attachments.filter((_, index) => index !== fileIndex);
+      const latest = remaining[0] || null;
+      const updates = {
+        attachments: remaining,
+        documentUri: latest?.documentUri || null,
+        storagePath: latest?.storagePath || null,
+        isDirty: false
+      };
+      const editorUid = crewState.activeCurrentUser?.uid || null;
+
+      try {
+        await updatePilotDocumentWithAudit(documentId, updates, editorUid);
+        if (target.storagePath) {
+          try {
+            await deleteUserDocumentFile(target.storagePath);
+          } catch (storageError) {
+            console.warn('Storage file delete failed:', storageError);
+          }
+        }
+        showToast('File removed.', 'success');
+        if (pilotUid) await selectPilot(pilotUid);
+        openDocumentDetail(documentId);
+      } catch (error) {
+        console.error('File remove failed:', error);
+        if (shouldQueueError(error)) {
+          enqueueCrewDocumentUpdate({
+            documentId,
+            updates,
+            editedBy: editorUid,
+            deleteStoragePaths: target.storagePath ? [target.storagePath] : null
+          });
+          if (pilotUid) {
+            const nextDocs = (crewState.docsByPilotCache.get(pilotUid) || []).map((item) =>
+              item.firestoreId === documentId
+                ? { ...item, ...updates, isDirty: true, lastEditedBy: editorUid, lastModified: new Date() }
+                : item
+            );
+            crewState.docsByPilotCache.set(pilotUid, nextDocs);
+            renderCrewScreen();
+            renderDrawerView();
+          }
+          renderQueueSyncState();
+          showToast('Network unavailable. File removal queued.', 'warning');
+          openDocumentDetail(documentId);
+        } else {
+          showToast(error.message || 'Unable to remove file.', 'error');
         }
       }
     }
