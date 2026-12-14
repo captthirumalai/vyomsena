@@ -435,7 +435,7 @@ Master fields:
 - `category` (one of: Operations Manual, Standard Operating Procedures, Safety Management System, Emergency Response Manual, Training Manual, Maintenance Manual, Security Manual, Aircraft Flight Manual, Aircraft Maintenance Manual, Checklists, Other)
 - `description`, `aircraftApplicability`, `department`, `documentOwner` (optional strings)
 - `issueNumber`, `revisionNumber` (strings/numbers, mirrored from the current revision on publish)
-- `issueDate`, `revisionDate`, `effectiveDate`, `nextReviewDate` (ISO date strings)
+- `issueDate`, `revisionDate`, `effectiveDate`, `nextRevisionDate`, `nextReviewDate` (ISO date strings)
 - `preparedBy`, `reviewedBy`, `approvedBy` (internal approval — kept separate from regulatory)
 - `regulatoryApprovalStatus` (Not Applicable | Pending | Submitted | Approved | Rejected), `approvalReference`, `approvalDate`
 - `acknowledgementRequired` (boolean — consumed by M3 acknowledgement generation)

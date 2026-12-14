@@ -12,7 +12,7 @@ The EFB module lets crew or operations record **actual flight details** against 
 - **Record Actuals** form: chocks off/on, takeoff/landing (times), IR and XC time (minutes), with auto-computed block time.
 - Saving actuals sets the EFB source block, transitions status to `completed`, and triggers reconciliation against the Flight Ops planned times in FDTL.
 - Selecting a row pre-fills the form with any previously recorded actuals.
-- **Manual Distribution** tab (Milestone 1 — controlled Manuals): see below.
+- **Manual Distribution** tab: simple company manual sharing for pilots.
 
 ### Data flow
 ```
